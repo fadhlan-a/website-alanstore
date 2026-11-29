@@ -895,21 +895,21 @@
 
       <!-- TAB 5: BACKUP, SYNC & RESET DATA -->
       <div id="admin-view-backup" class="hidden flex-1 overflow-y-auto p-5 space-y-4">
-        <div class="bg-emerald-50 border-2 border-black rounded-2xl p-4 space-y-1.5">
-          <div class="font-extrabold text-sm text-emerald-900 flex items-center gap-2">
-            <i class="fas fa-check-circle text-emerald-600"></i> Penyimpanan Otomatis Browser Aktif
+        <div id="cloud-sync-status-card" class="bg-emerald-50 border-2 border-black rounded-2xl p-4 space-y-1.5">
+          <div id="cloud-sync-status-title" class="font-extrabold text-sm text-emerald-900 flex items-center gap-2">
+            <i class="fas fa-cloud-arrow-up text-emerald-600"></i> Sinkronisasi Cloud Real-Time Aktif
           </div>
-          <p class="text-xs font-semibold text-slate-700 leading-relaxed">
-            Semua perubahan stok, produk baru, dan kategori otomatis tersimpan di browser Anda (<code class="bg-white px-1.5 py-0.5 rounded border border-black font-mono">localStorage</code>) sehingga <strong>tidak akan hilang saat halaman di-refresh</strong>.
+          <p id="cloud-sync-status-desc" class="text-xs font-semibold text-slate-700 leading-relaxed">
+            Setiap perubahan stok, produk baru, maupun kategori dari Dashboard Admin otomatis tersimpan ke server cloud dan <strong>langsung tampil ke semua pengunjung publik secara real-time</strong>.
           </p>
         </div>
 
         <div class="bg-amber-50 border-2 border-black rounded-2xl p-4 space-y-2.5">
           <div class="font-extrabold text-sm text-amber-950 flex items-center gap-2">
-            <i class="fas fa-globe text-amber-600"></i> Sinkronisasi ke HP / Pengunjung Lain
+            <i class="fas fa-shield-halved text-amber-600"></i> Cadangkan (Backup) &amp; Reset Data
           </div>
           <p class="text-xs font-semibold text-slate-700 leading-relaxed">
-            Karena website ini tanpa database server, perubahan di browser Anda hanya tampil di perangkat ini. Gunakan tombol di bawah untuk menyalin data katalog terbaru (JSON) lalu tempel ke perangkat lain atau simpan sebagai backup.
+            Anda dapat menyalin salinan kode JSON katalog sebagai cadangan (backup) atau mengembalikan katalog ke pengaturan bawaan kapan saja.
           </p>
           <div class="flex flex-wrap gap-2 pt-1">
             <button type="button" onclick="exportStoreData()" class="px-3.5 py-2 rounded-xl font-extrabold text-xs bg-blue-600 text-white border-2 border-black shadow-brutal-sm hover:bg-blue-700 transition-all flex items-center gap-1.5 cursor-pointer">
@@ -925,7 +925,7 @@
           <label class="block text-xs font-extrabold uppercase text-slate-800">Import / Restore Data Katalog (JSON)</label>
           <textarea id="import-json-input" rows="4" placeholder="Tempel (paste) kode JSON hasil salinan di sini untuk memulihkan data..." class="w-full p-3 rounded-xl border-2 border-black text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"></textarea>
           <button type="button" onclick="importStoreData()" class="w-full py-2.5 rounded-xl font-extrabold text-xs sm:text-sm bg-emerald-500 text-white border-[2.5px] border-black shadow-brutal-sm hover:brightness-105 transition-all flex items-center justify-center gap-1.5 cursor-pointer">
-            <i class="fas fa-file-import"></i> Terapkan Data Katalog
+            <i class="fas fa-file-import"></i> Terapkan &amp; Publikasikan Data
           </button>
         </div>
       </div>
@@ -1077,23 +1077,33 @@
     </a>
   </div>
 
-  <script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
     // Konfigurasi Nomor WhatsApp Admin, Username & PIN Admin
     const ADMIN_WA_NUMBER = '6285169685209';
     const ADMIN_USERNAME = 'adminalann12';
     const ADMIN_PIN = '2026';
-    const STORAGE_KEY_PRODUCTS = 'alann_storee_products_v2';
-    const STORAGE_KEY_CATEGORIES = 'alann_storee_categories_v2';
     let isAdminLoggedIn = false;
     let activeCategoryFilter = 'all';
     let selectedProduct = { name: '', price: '' };
+
+    // Inisialisasi Cloud Storage & Autentikasi
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+    let db = null;
+    let auth = null;
+    let currentUser = null;
+    let catalogDocRef = null;
+    let isCloudReady = false;
 
     // Kontrol Hamburger Menu Handphone
     function toggleMobileMenu() {
       const dropdown = document.getElementById('mobile-menu-dropdown');
       const icon = document.getElementById('mobile-menu-icon');
       const btn = document.getElementById('mobile-menu-btn');
-      if (!dropdown) return;
       const isHidden = dropdown.classList.contains('hidden');
 
       if (isHidden) {
@@ -1125,10 +1135,9 @@
       }
     });
 
-    // Fungsi Notifikasi Toast
+    // Fungsi Notifikasi Toast Pengganti Alert
     function showToast(message, type = 'success') {
       const container = document.getElementById('toast-container');
-      if (!container) return;
       const toast = document.createElement('div');
       const bgClass = type === 'error' ? 'bg-red-500 text-white' : type === 'warning' ? 'bg-amber-300 text-black' : 'bg-emerald-500 text-white';
       const iconClass = type === 'error' ? 'fa-circle-exclamation' : type === 'warning' ? 'fa-triangle-exclamation' : 'fa-circle-check';
@@ -1145,7 +1154,7 @@
       }, 2800);
     }
 
-    // Tema Kategori
+    // Tema Kategori & Data Bawaan Katalog
     const CATEGORY_THEMES = {
       blue: { badgeBg: 'bg-slate-100 text-slate-800', noteBg: 'bg-blue-50/80', accentColor: 'text-blue-600', hoverBorder: 'hover:border-blue-600', hoverText: 'group-hover:text-blue-600' },
       purple: { badgeBg: 'bg-purple-100 text-purple-900', noteBg: 'bg-purple-50/80', accentColor: 'text-purple-600', hoverBorder: 'hover:border-purple-600', hoverText: 'group-hover:text-purple-700' },
@@ -1275,51 +1284,104 @@
       }
     };
 
-    // Muat Data dari localStorage agar perubahan bertahan saat halaman di-refresh
-    function loadSavedData() {
-      let categories = JSON.parse(JSON.stringify(DEFAULT_CATEGORIES));
-      let products = JSON.parse(JSON.stringify(DEFAULT_PRODUCT_DETAILS));
+    // Muat & Sinkronisasi Data Cloud Real-Time untuk Semua Pengunjung Publik
+    let CATEGORIES = JSON.parse(JSON.stringify(DEFAULT_CATEGORIES));
+    let PRODUCT_DETAILS = JSON.parse(JSON.stringify(DEFAULT_PRODUCT_DETAILS));
 
+    async function saveDataToStorage() {
+      if (!currentUser || !catalogDocRef) return;
       try {
-        const savedCats = localStorage.getItem(STORAGE_KEY_CATEGORIES);
-        const savedProds = localStorage.getItem(STORAGE_KEY_PRODUCTS);
-        if (savedCats) {
-          const parsedCats = JSON.parse(savedCats);
-          if (Array.isArray(parsedCats) && parsedCats.length > 0) {
-            categories = parsedCats;
-          }
-        }
-        if (savedProds) {
-          const parsedProds = JSON.parse(savedProds);
-          if (parsedProds && typeof parsedProds === 'object' && Object.keys(parsedProds).length > 0) {
-            products = parsedProds;
-          }
-        }
+        await setDoc(catalogDocRef, {
+          categories: CATEGORIES,
+          products: PRODUCT_DETAILS,
+          updatedAt: Date.now()
+        });
       } catch (err) {
-        console.warn('Gagal memuat penyimpanan lokal:', err);
-      }
-
-      return { categories, products };
-    }
-
-    function saveDataToStorage() {
-      try {
-        localStorage.setItem(STORAGE_KEY_CATEGORIES, JSON.stringify(CATEGORIES));
-        localStorage.setItem(STORAGE_KEY_PRODUCTS, JSON.stringify(PRODUCT_DETAILS));
-      } catch (err) {
-        console.warn('Gagal menyimpan ke localStorage:', err);
+        console.error('Gagal menyimpan perubahan ke cloud:', err);
+        showToast('Gagal menyinkronkan ke cloud, coba lagi!', 'error');
       }
     }
 
-    const initialStoreData = loadSavedData();
-    let CATEGORIES = initialStoreData.categories;
-    let PRODUCT_DETAILS = initialStoreData.products;
+    async function initCloudSync() {
+      if (!firebaseConfig) {
+        updateCloudStatusUI(false);
+        return;
+      }
+      try {
+        const app = initializeApp(firebaseConfig);
+        db = getFirestore(app);
+        auth = getAuth(app);
+
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          const cred = await signInWithCustomToken(auth, __initial_auth_token);
+          currentUser = cred.user;
+        } else {
+          const cred = await signInAnonymously(auth);
+          currentUser = cred.user;
+        }
+
+        if (!currentUser) return;
+
+        catalogDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'storefront', 'catalog');
+        isCloudReady = true;
+        updateCloudStatusUI(true);
+
+        onSnapshot(
+          catalogDocRef,
+          async (snapshot) => {
+            if (snapshot.exists()) {
+              const data = snapshot.data();
+              if (Array.isArray(data.categories) && data.categories.length > 0) {
+                CATEGORIES = data.categories;
+              }
+              if (data.products && typeof data.products === 'object' && Object.keys(data.products).length > 0) {
+                PRODUCT_DETAILS = data.products;
+              }
+              syncCategorySelectOptions();
+              renderAllStorefrontCards();
+              if (isAdminLoggedIn) {
+                renderAdminCategoriesList();
+                renderAdminProductList();
+              }
+            } else {
+              await saveDataToStorage();
+            }
+          },
+          (error) => {
+            console.error('Error listener cloud:', error);
+            updateCloudStatusUI(false);
+          }
+        );
+      } catch (err) {
+        console.error('Gagal menghubungkan cloud sync:', err);
+        updateCloudStatusUI(false);
+      }
+    }
+
+    function updateCloudStatusUI(connected) {
+      const card = document.getElementById('cloud-sync-status-card');
+      const title = document.getElementById('cloud-sync-status-title');
+      const desc = document.getElementById('cloud-sync-status-desc');
+      if (!card || !title || !desc) return;
+
+      if (connected) {
+        card.className = 'bg-emerald-50 border-2 border-black rounded-2xl p-4 space-y-1.5';
+        title.className = 'font-extrabold text-sm text-emerald-900 flex items-center gap-2';
+        title.innerHTML = '<i class="fas fa-cloud-arrow-up text-emerald-600"></i> Sinkronisasi Cloud Real-Time Aktif';
+        desc.innerHTML = 'Setiap perubahan stok, produk baru, maupun kategori dari Dashboard Admin otomatis tersimpan ke server cloud dan <strong>langsung tampil ke semua pengunjung publik secara real-time</strong>.';
+      } else {
+        card.className = 'bg-amber-50 border-2 border-black rounded-2xl p-4 space-y-1.5';
+        title.className = 'font-extrabold text-sm text-amber-950 flex items-center gap-2';
+        title.innerHTML = '<i class="fas fa-triangle-exclamation text-amber-600"></i> Mode Sesi Sementara';
+        desc.innerHTML = 'Koneksi cloud belum aktif di lingkungan ini. Perubahan tetap berjalan selama halaman terbuka.';
+      }
+    }
 
     function getCategoryById(catId) {
       return CATEGORIES.find(c => c.id === catId) || CATEGORIES[0];
     }
 
-    // Login & Dashboard Admin
+    // Fungsi Buka/Tutup Login & Dashboard Admin
     function openAdminGate() {
       if (isAdminLoggedIn) {
         openAdminDashboard();
@@ -1437,7 +1499,6 @@
       container.appendChild(row);
     }
 
-    // Bangun Kartu Produk
     function buildProductCardElement(key) {
       const item = PRODUCT_DETAILS[key];
       const catObj = getCategoryById(item.category);
@@ -1565,8 +1626,7 @@
       });
     }
 
-    // Tambah Produk Baru
-    function handleAddProduct(e) {
+    async function handleAddProduct(e) {
       e.preventDefault();
       const title = document.getElementById('new-prod-title').value.trim();
       const category = document.getElementById('new-prod-category').value;
@@ -1618,7 +1678,7 @@
         features
       };
 
-      saveDataToStorage();
+      await saveDataToStorage();
       renderAllStorefrontCards();
 
       e.target.reset();
@@ -1630,10 +1690,9 @@
       `;
       renderAdminProductList();
       switchAdminTab('stock');
-      showToast(`Produk "${title}" berhasil disimpan!`);
+      showToast(`Produk "${title}" berhasil dipublikasikan ke katalog!`);
     }
 
-    // Perbarui Tab Filter Kategori
     function updateTabCounts() {
       const tabsContainer = document.getElementById('category-tabs-container');
       if (!tabsContainer) return;
@@ -1684,7 +1743,6 @@
       }
     }
 
-    // Kelola Kategori
     function renderAdminCategoriesList() {
       const listEl = document.getElementById('admin-categories-list');
       if (!listEl) return;
@@ -1719,7 +1777,7 @@
       }).join('');
     }
 
-    function handleSaveCategory(e) {
+    async function handleSaveCategory(e) {
       e.preventDefault();
       const editId = document.getElementById('cat-edit-id').value;
       const name = document.getElementById('cat-name-input').value.trim();
@@ -1749,7 +1807,7 @@
         showToast(`Kategori "${name}" berhasil ditambahkan!`);
       }
 
-      saveDataToStorage();
+      await saveDataToStorage();
       resetCategoryForm();
       syncCategorySelectOptions();
       renderAllStorefrontCards();
@@ -1798,7 +1856,7 @@
       confirmBox.classList.remove('hidden');
     }
 
-    function executeDeleteCategory(catId) {
+    async function executeDeleteCategory(catId) {
       const idx = CATEGORIES.findIndex(c => c.id === catId);
       if (idx === -1 || CATEGORIES.length <= 1) return;
 
@@ -1813,7 +1871,7 @@
         }
       });
 
-      saveDataToStorage();
+      await saveDataToStorage();
       cancelDeleteProduct();
       resetCategoryForm();
       activeCategoryFilter = 'all';
@@ -1824,7 +1882,6 @@
       showToast(`Kategori "${deletedName}" berhasil dihapus.`, 'warning');
     }
 
-    // Edit Produk
     function openEditProduct(key) {
       const item = PRODUCT_DETAILS[key];
       if (!item) return;
@@ -1863,7 +1920,7 @@
       container.appendChild(row);
     }
 
-    function handleSaveEditProduct(e) {
+    async function handleSaveEditProduct(e) {
       e.preventDefault();
       const key = document.getElementById('edit-prod-key').value;
       const item = PRODUCT_DETAILS[key];
@@ -1919,14 +1976,13 @@
         features
       });
 
-      saveDataToStorage();
+      await saveDataToStorage();
       renderAllStorefrontCards();
       renderAdminProductList();
       switchAdminTab('stock');
       showToast(`Perubahan pada "${title}" berhasil disimpan!`);
     }
 
-    // Hapus Produk
     function requestDeleteProduct(key) {
       const item = PRODUCT_DETAILS[key];
       if (!item) return;
@@ -1942,21 +1998,20 @@
       if (confirmBox) confirmBox.classList.add('hidden');
     }
 
-    function executeDeleteProduct(key) {
+    async function executeDeleteProduct(key) {
       const item = PRODUCT_DETAILS[key];
       if (!item) return;
 
       const deletedTitle = item.title;
       delete PRODUCT_DETAILS[key];
 
-      saveDataToStorage();
+      await saveDataToStorage();
       cancelDeleteProduct();
       renderAllStorefrontCards();
       renderAdminProductList();
       showToast(`Produk "${deletedTitle}" berhasil dihapus dari katalog.`, 'warning');
     }
 
-    // Render Daftar Produk di Dashboard Admin
     function renderAdminProductList() {
       const keys = Object.keys(PRODUCT_DETAILS);
       let totalVariants = 0;
@@ -2026,13 +2081,13 @@
       }).join('');
     }
 
-    function setVariantStock(key, variantIndex, isOutOfStock) {
+    async function setVariantStock(key, variantIndex, isOutOfStock) {
       const item = PRODUCT_DETAILS[key];
       const pkg = item?.packages[variantIndex];
       if (!pkg || pkg.outOfStock === isOutOfStock) return;
 
       pkg.outOfStock = isOutOfStock;
-      saveDataToStorage();
+      await saveDataToStorage();
       syncStorefrontStockUI();
       renderAdminProductList();
 
@@ -2055,7 +2110,7 @@
       showToast('Kode data katalog berhasil disalin ke clipboard!');
     }
 
-    function importStoreData() {
+    async function importStoreData() {
       const raw = document.getElementById('import-json-input')?.value.trim();
       if (!raw) {
         showToast('Tempel kode JSON data terlebih dahulu!', 'error');
@@ -2068,28 +2123,27 @@
         }
         CATEGORIES = parsed.categories;
         PRODUCT_DETAILS = parsed.products;
-        saveDataToStorage();
+        await saveDataToStorage();
         syncCategorySelectOptions();
         renderAllStorefrontCards();
         renderAdminCategoriesList();
         renderAdminProductList();
-        showToast('Data katalog berhasil dipulihkan & disimpan!');
+        showToast('Data katalog berhasil dipulihkan & dipublikasikan!');
       } catch (err) {
         showToast('Format kode JSON tidak valid!', 'error');
       }
     }
 
-    function resetStoreDataToDefault() {
-      localStorage.removeItem(STORAGE_KEY_CATEGORIES);
-      localStorage.removeItem(STORAGE_KEY_PRODUCTS);
+    async function resetStoreDataToDefault() {
       CATEGORIES = JSON.parse(JSON.stringify(DEFAULT_CATEGORIES));
       PRODUCT_DETAILS = JSON.parse(JSON.stringify(DEFAULT_PRODUCT_DETAILS));
       activeCategoryFilter = 'all';
+      await saveDataToStorage();
       syncCategorySelectOptions();
       renderAllStorefrontCards();
       renderAdminCategoriesList();
       renderAdminProductList();
-      showToast('Data katalog berhasil di-reset ke pengaturan awal.', 'warning');
+      showToast('Data katalog berhasil di-reset & disinkronkan ke publik.', 'warning');
     }
 
     // Tutup modal admin saat klik di luar area box
@@ -2118,9 +2172,10 @@
       });
     }
 
-    // Inisialisasi awal halaman
+    // Inisialisasi awal halaman & mulai sinkronisasi cloud publik
     renderAllStorefrontCards();
     syncCategorySelectOptions();
+    initCloudSync();
 
     // Buka Modal Detail Produk
     function openDetailModal(key) {
@@ -2211,7 +2266,6 @@
       if (e.target === this) closeDetailModal();
     });
 
-    // Buka Modal Order Berdasarkan Key Produk
     function openOrderModalByKey(key) {
       const item = PRODUCT_DETAILS[key];
       if (!item) return;
@@ -2259,7 +2313,6 @@
       }
     });
 
-    // Kirim Pesanan ke WhatsApp
     function submitWhatsAppOrder(e) {
       e.preventDefault();
       const custName = document.getElementById('cust-name').value.trim();
@@ -2281,6 +2334,40 @@ Mohon info pembayarannya ya kak. Terima kasih!`;
       window.open(waUrl, '_blank');
       closeOrderModal();
     }
+
+    // Ekspos fungsi ke global window agar tetap bisa dipanggil dari atribut HTML onclick/onsubmit
+    Object.assign(window, {
+      toggleMobileMenu,
+      closeMobileMenu,
+      openAdminGate,
+      closeAdminLoginModal,
+      handleAdminLogin,
+      openAdminDashboard,
+      closeAdminDashboard,
+      logoutAdmin,
+      switchAdminTab,
+      addVariantField,
+      handleAddProduct,
+      applyCategoryFilter,
+      handleSaveCategory,
+      editCategory,
+      resetCategoryForm,
+      requestDeleteCategory,
+      openEditProduct,
+      addEditVariantField,
+      handleSaveEditProduct,
+      requestDeleteProduct,
+      cancelDeleteProduct,
+      setVariantStock,
+      exportStoreData,
+      importStoreData,
+      resetStoreDataToDefault,
+      openDetailModal,
+      closeDetailModal,
+      openOrderModalByKey,
+      closeOrderModal,
+      submitWhatsAppOrder
+    });
   </script>
 </body>
 
