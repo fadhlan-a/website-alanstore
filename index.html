@@ -1091,8 +1091,16 @@
     let selectedProduct = { name: '', price: '' };
 
     // Inisialisasi Cloud Storage & Autentikasi
-    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
-    const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'website-alannstoree';
+    const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {
+      apiKey: "AIzaSyB9GwX4IfQpOoWThPxaHx5d1HP0fEOP2ZA",
+      authDomain: "website-alannstoree.firebaseapp.com",
+      projectId: "website-alannstoree",
+      storageBucket: "website-alannstoree.firebasestorage.app",
+      messagingSenderId: "302355880453",
+      appId: "1:302355880453:web:159a30f430194d0568da6c",
+      measurementId: "G-EQNNE6K8MR"
+    };
     let db = null;
     let auth = null;
     let currentUser = null;
